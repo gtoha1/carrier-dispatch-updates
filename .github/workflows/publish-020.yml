@@ -1,0 +1,35 @@
+name: Publish Windows 0.2.0
+on:
+  push:
+    paths: ['.github/workflows/publish-020.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download verified synthetic Windows build
+        env:
+          SOURCE_URL: 'https://sdmntprnortheu.oaiusercontent.com/files/00000000-9f54-81f4-a17b-6cad30359ee6/raw?se=2026-12-05T20%3A00%3A04Z&sp=r&sv=2026-06-06&sr=b&scid=8f44a662-b34c-4b42-99cc-5014acd620fb&skoid=ba81670d-b682-4d2d-9682-ac0ffdfb3fa1&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-05T06%3A53%3A14Z&ske=2026-12-06T06%3A53%3A14Z&sks=b&skv=2026-06-06&sig=xrRYg1u0jc1ulU%2BxoNRdKh7iBQJaACETFG4B7DrxJOE%3D'
+        run: |
+          curl -fsSL --retry 3 "$SOURCE_URL" -o artifact.zip
+          echo "7658c309c2d412cbe098868a9600c1e22e332c24506ff5466ded14bf2ff32970  artifact.zip" | sha256sum -c -
+          unzip -q artifact.zip
+      - name: Publish archive and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          file = Path("CarrierDispatch-Windows.zip")
+          manifest = {
+              "version": "0.2.0",
+              "url": "https://github.com/gtoha1/carrier-dispatch-updates/releases/download/v0.2.0/CarrierDispatch-Windows.zip",
+              "sha256": hashlib.sha256(file.read_bytes()).hexdigest()
+          }
+          Path("update.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          gh release upload v0.2.0 CarrierDispatch-Windows.zip update.json --clobber --repo gtoha1/carrier-dispatch-updates
