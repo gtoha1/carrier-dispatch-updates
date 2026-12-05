@@ -95,5 +95,5 @@ jobs:
           gh release create "$tag" CarrierDispatch-Windows.zip update.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "CarrierDispatch $RELEASE_VERSION for Windows" \
-            --notes "Распознавание ставок в рублях, проверка импорта до сохранения, поиск заявок по маршруту и раздельный предварительный и строгий подбор. Рабочая база хранится отдельно от программы."
+            --notes "Групповое заполнение пустых полей заявки без перезаписи ставок и объёмов. Один экран показывает подходящие рабочие профили и кандидатов для уточнения отдельно. Добавлен черновик запроса без автоматической отправки. Рабочая база хранится отдельно от программы."
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
