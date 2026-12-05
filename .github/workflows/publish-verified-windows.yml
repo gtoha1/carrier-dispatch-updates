@@ -1,0 +1,99 @@
+name: Publish verified Windows release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Numeric release version, without v
+        required: true
+      artifact_url:
+        description: Temporary download URL for the Windows Actions artifact
+        required: true
+      artifact_sha256:
+        description: SHA256 of the outer GitHub Actions artifact
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: publish-windows-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate artifact and generate update manifest
+        run: |
+          python - <<'PY'
+          from hashlib import sha256
+          import json, os, re, shutil
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          inputs = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["inputs"]
+          version, source, digest = (inputs[x] for x in ("version", "artifact_url", "artifact_sha256"))
+          if not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", version) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+              raise SystemExit("Invalid version or artifact hash")
+          url = urlsplit(source)
+          if url.scheme != "https" or not url.hostname or url.username or url.password or not (url.hostname.endswith(".oaiusercontent.com") or url.hostname.endswith(".blob.core.windows.net") or url.hostname.endswith(".githubusercontent.com")):
+              raise SystemExit("Unrecognized artifact storage origin")
+          maximum = 600 * 1024**2
+          h = sha256()
+          try:
+              with urlopen(source, timeout=90) as response, Path("artifact.zip").open("wb") as target:
+                  size = 0
+                  for chunk in iter(lambda: response.read(1024**2), b""):
+                      size += len(chunk)
+                      if size > maximum:
+                          raise SystemExit("Artifact exceeds size limit")
+                      h.update(chunk)
+                      target.write(chunk)
+          except OSError:
+              raise SystemExit("Artifact source is unavailable") from None
+          if h.hexdigest() != digest:
+              raise SystemExit("Artifact checksum mismatch")
+          name = "CarrierDispatch-Windows.zip"
+          with ZipFile("artifact.zip") as outer, Path(name).open("wb") as target:
+              if outer.namelist() != [name] or outer.getinfo(name).file_size > maximum:
+                  raise SystemExit("Unexpected artifact contents")
+              with outer.open(name) as archive:
+                  shutil.copyfileobj(archive, target)
+          with ZipFile(name) as bundle:
+              entries = bundle.namelist()
+              if (any(not x.startswith("CarrierDispatch/") for x in entries)
+                   or "CarrierDispatch/CarrierDispatch.exe" not in entries
+                   or [x for x in entries if x.lower().endswith((".sqlite", ".sqlite3", ".db"))]
+                       != ["CarrierDispatch/_internal/desktop-demo.sqlite3"]):
+                  raise SystemExit("Unexpected update bundle contents")
+              import sqlite3
+              p = Path("verify-demo.sqlite3")
+              p.write_bytes(bundle.read("CarrierDispatch/_internal/desktop-demo.sqlite3"))
+              with sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True) as db:
+                  if db.execute("SELECT COUNT(*) FROM carrier_registry_1c").fetchone()[0] != 2:
+                      raise SystemExit("Seed database is not the expected synthetic demo")
+                  if db.execute("SELECT COUNT(*) FROM carrier_registry_1c WHERE name LIKE 'Демо · Сибирь %'").fetchone()[0] != 2:
+                      raise SystemExit("Unexpected records in seed database")
+          file_hash = sha256()
+          with Path(name).open("rb") as binary:
+              for chunk in iter(lambda: binary.read(1024**2), b""):
+                  file_hash.update(chunk)
+          repo = os.environ["GITHUB_REPOSITORY"]
+          manifest = {"version": version, "url": f"https://github.com/{repo}/releases/download/v{version}/{name}", "sha256": file_hash.hexdigest()}
+          Path("update.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print(f"RELEASE_VERSION={version}", file=out)
+          PY
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$RELEASE_VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$tag" CarrierDispatch-Windows.zip update.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --title "CarrierDispatch $RELEASE_VERSION for Windows" \
+            --notes "Распознавание ставок в рублях, проверка импорта до сохранения, поиск заявок по маршруту и раздельный предварительный и строгий подбор. Рабочая база хранится отдельно от программы."
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
